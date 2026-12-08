@@ -16,9 +16,10 @@ jobs:
           python-version: '3.12'
 
       - name: Instalar dependências
-        run: pip install -r requisitos.txt
+        run: pip install discord.py
 
       - name: Iniciar DZ7 BOT
         env:
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
         run: python main.py
+        
