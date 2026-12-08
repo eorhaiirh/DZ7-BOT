@@ -1,0 +1,24 @@
+name: DZ7 BOT
+
+on:
+  workflow_dispatch:
+
+jobs:
+  iniciar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar arquivos
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Instalar dependências
+        run: pip install -r requisitos.txt
+
+      - name: Iniciar DZ7 BOT
+        env:
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+        run: python main.py
