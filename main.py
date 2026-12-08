@@ -1,4 +1,6 @@
-import discord import os
+
+import os
+import discord
 from discord.ext import commands
 
 intents = discord.Intents.default()
@@ -11,6 +13,6 @@ bot = commands.Bot(
 
 @bot.event
 async def on_ready():
-    print(f" DZ7 BOT conectado como {bot.user}")
+    print(f"DZ7 BOT conectado como {bot.user}")
 
 bot.run(os.getenv("DISCORD_TOKEN"))
