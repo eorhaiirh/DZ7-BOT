@@ -1,4 +1,3 @@
-
 import os
 import json
 from datetime import datetime
@@ -675,4 +674,574 @@ class FormularioFinalizar(discord.ui.Modal, title="RELATÓRIO DE ATIVIDADES"):
                 "Você não possui ponto iniciado. Use /ponto.",
                 ephemeral=True
             )
-    
+            return
+
+        registro = pontos[usuario]
+        inicio = datetime.fromisoformat(registro["inicio"])
+        fim = agora()
+        duracao = fim - inicio
+
+        horas, resto = divmod(int(duracao.total_seconds()), 3600)
+        minutos, segundos = divmod(resto, 60)
+
+        canal = await buscar_canal(REPORT_CHANNEL_ID)
+
+        if canal is None:
+            await interaction.response.send_message(
+                "Canal de relatórios não encontrado.",
+                ephemeral=True
+            )
+            return
+
+        embed = discord.Embed(
+            title="RELATÓRIO DE ATIVIDADES — DZ7",
+            color=discord.Color.red(),
+            timestamp=fim
+        )
+
+        embed.add_field(name="Integrante", value=registro["nome"], inline=True)
+        embed.add_field(name="ID RP", value=registro["id"], inline=True)
+        embed.add_field(name="Discord", value=interaction.user.mention, inline=False)
+        embed.add_field(name="Atividade iniciada", value=registro["atividade"], inline=False)
+        embed.add_field(
+            name="Início",
+            value=inicio.strftime("%d/%m/%Y às %H:%M:%S"),
+            inline=True
+        )
+        embed.add_field(
+            name="Finalização",
+            value=fim.strftime("%d/%m/%Y às %H:%M:%S"),
+            inline=True
+        )
+        embed.add_field(
+            name="Tempo de atividade",
+            value=f"{horas}h {minutos}min {segundos}s",
+            inline=False
+        )
+        embed.add_field(
+            name="Relatório do dia",
+            value=str(self.resumo),
+            inline=False
+        )
+
+        if str(self.observacoes).strip():
+            embed.add_field(
+                name="Observações",
+                value=str(self.observacoes),
+                inline=False
+            )
+
+        try:
+            await canal.send(embed=embed)
+        except discord.HTTPException:
+            await interaction.response.send_message(
+                "Não consegui enviar o relatório. Confira as permissões.",
+                ephemeral=True
+            )
+            return
+
+        del pontos[usuario]
+        salvar_pontos()
+
+        await interaction.response.send_message(
+            "✅ Ponto finalizado e relatório enviado à liderança!",
+            ephemeral=True
+        )
+
+
+@bot.tree.command(name="ponto", description="Iniciar seu registro de atividades")
+async def ponto(interaction: discord.Interaction):
+    usuario = str(interaction.user.id)
+
+    if usuario in pontos:
+        await interaction.response.send_message(
+            "Você já tem um ponto em andamento. Use /finalizar.",
+            ephemeral=True
+        )
+        return
+
+    await interaction.response.send_modal(FormularioPonto())
+
+
+@bot.tree.command(name="finalizar", description="Finalizar seu ponto e enviar relatório")
+async def finalizar(interaction: discord.Interaction):
+    usuario = str(interaction.user.id)
+
+    if usuario not in pontos:
+        await interaction.response.send_message(
+            "Você ainda não iniciou seu ponto. Use /ponto.",
+            ephemeral=True
+        )
+        return
+
+    await interaction.response.send_modal(FormularioFinalizar())
+
+
+@bot.tree.command(name="meuponto", description="Consultar seu ponto atual")
+async def meuponto(interaction: discord.Interaction):
+    registro = pontos.get(str(interaction.user.id))
+
+    if not registro:
+        await interaction.response.send_message(
+            "Você não possui ponto em andamento.",
+            ephemeral=True
+        )
+        return
+
+    inicio = datetime.fromisoformat(registro["inicio"])
+    duracao = agora() - inicio
+    minutos = int(duracao.total_seconds() // 60)
+
+    await interaction.response.send_message(
+        f"🟢 **Seu ponto está ativo.**\n"
+        f"Atividade: {registro['atividade']}\n"
+        f"Início: {inicio.strftime('%d/%m/%Y às %H:%M')}\n"
+        f"Tempo decorrido: **{minutos} minutos**.",
+        ephemeral=True
+    )
+
+
+@bot.tree.command(name="ativos", description="Ver integrantes com ponto aberto")
+@exigir_lideranca()
+async def ativos(interaction: discord.Interaction):
+    if not pontos:
+        await interaction.response.send_message(
+            "Não há pontos ativos no momento.",
+            ephemeral=True
+        )
+        return
+
+    linhas = []
+
+    for usuario, registro in pontos.items():
+        inicio = datetime.fromisoformat(registro["inicio"])
+        minutos = int((agora() - inicio).total_seconds() // 60)
+        linhas.append(
+            f"<@{usuario}> — **{registro['nome']}** — "
+            f"{minutos} min — {registro['atividade']}"
+        )
+
+    await interaction.response.send_message(
+        "\n".join(linhas)[:1900],
+        ephemeral=True
+    )
+
+
+# ==================================================
+# SISTEMA FINANCEIRO
+# ==================================================
+
+class FormularioContribuicao(discord.ui.Modal, title="NOVA CONTRIBUIÇÃO — DZ7"):
+    valor = discord.ui.TextInput(
+        label="Valor da contribuição (R$)",
+        placeholder="Ex.: 25,00",
+        max_length=15
+    )
+
+    destino = discord.ui.TextInput(
+        label="Finalidade / destino",
+        placeholder="Ex.: caixa da família, compra, evento...",
+        max_length=200
+    )
+
+    metodo = discord.ui.TextInput(
+        label="Forma de pagamento",
+        placeholder="Ex.: Pix, dinheiro, outro",
+        max_length=50
+    )
+
+    observacao = discord.ui.TextInput(
+        label="Observação (opcional)",
+        required=False,
+        style=discord.TextStyle.paragraph,
+        max_length=300
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        valor_texto = str(self.valor).strip().replace(",", ".")
+
+        try:
+            valor = float(valor_texto)
+            if valor <= 0 or valor > 1000000:
+                raise ValueError
+        except ValueError:
+            await interaction.response.send_message(
+                "Informe um valor válido, maior que zero. Ex.: 25,00",
+                ephemeral=True
+            )
+            return
+
+        canal = await buscar_canal(FINANCE_CHANNEL_ID)
+
+        if canal is None:
+            await interaction.response.send_message(
+                "Canal financeiro não encontrado. Avise a liderança.",
+                ephemeral=True
+            )
+            return
+
+        pedido_id = str(interaction.id)
+        momento = agora()
+
+        dados = {
+            "usuario_id": interaction.user.id,
+            "valor": round(valor, 2),
+            "destino": str(self.destino),
+            "metodo": str(self.metodo),
+            "observacao": str(self.observacao),
+            "status": "pendente",
+            "data": momento.isoformat()
+        }
+
+        embed = discord.Embed(
+            title="💰 NOVA CONTRIBUIÇÃO",
+            description="Aguardando conferência da liderança.",
+            color=discord.Color.gold(),
+            timestamp=momento
+        )
+        embed.add_field(name="Integrante", value=interaction.user.mention, inline=True)
+        embed.add_field(name="Valor", value=formatar_dinheiro(valor), inline=True)
+        embed.add_field(name="Finalidade", value=str(self.destino), inline=False)
+        embed.add_field(name="Pagamento informado", value=str(self.metodo), inline=True)
+        embed.add_field(
+            name="Observação",
+            value=str(self.observacao) or "Nenhuma",
+            inline=False
+        )
+        embed.add_field(name="Situação", value="🟡 Pendente de confirmação", inline=False)
+
+        try:
+            mensagem = await canal.send(
+                content="**CENTRAL FINANCEIRA — REAL DZ7**",
+                embed=embed,
+                view=PainelFinanceiro(pedido_id)
+            )
+        except discord.HTTPException:
+            await interaction.response.send_message(
+                "Não consegui registrar sua solicitação.",
+                ephemeral=True
+            )
+            return
+
+        dados["message_id"] = mensagem.id
+        financeiro["solicitacoes"][pedido_id] = dados
+        salvar_financeiro()
+
+        await interaction.response.send_message(
+            "Sua contribuição foi registrada e enviada para conferência. "
+            "Ela só entrará no caixa após a aprovação da liderança.",
+            ephemeral=True
+        )
+
+
+class PainelFinanceiro(discord.ui.View):
+    def __init__(self, pedido_id):
+        super().__init__(timeout=None)
+
+        aprovar = discord.ui.Button(
+            label="CONFIRMAR",
+            style=discord.ButtonStyle.success,
+            emoji="✅",
+            custom_id=f"dz7:financeiro:aprovar:{pedido_id}"
+        )
+        recusar = discord.ui.Button(
+            label="RECUSAR",
+            style=discord.ButtonStyle.danger,
+            emoji="❌",
+            custom_id=f"dz7:financeiro:recusar:{pedido_id}"
+        )
+
+        async def aprovar_callback(interaction: discord.Interaction):
+            await self.processar(interaction, pedido_id, True)
+
+        async def recusar_callback(interaction: discord.Interaction):
+            await self.processar(interaction, pedido_id, False)
+
+        aprovar.callback = aprovar_callback
+        recusar.callback = recusar_callback
+
+        self.add_item(aprovar)
+        self.add_item(recusar)
+
+    async def processar(self, interaction, pedido_id, aprovado):
+        if not tem_permissao_aprovar(interaction):
+            await interaction.response.send_message(
+                "Somente a liderança pode confirmar contribuições.",
+                ephemeral=True
+            )
+            return
+
+        dados = financeiro["solicitacoes"].get(pedido_id)
+
+        if not dados or dados.get("status") != "pendente":
+            await interaction.response.send_message(
+                "Este pedido já foi processado ou não existe.",
+                ephemeral=True
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        if aprovado:
+            dados["status"] = "aprovado"
+            dados["aprovado_por"] = interaction.user.id
+            dados["data_aprovacao"] = agora().isoformat()
+
+            financeiro["movimentos"].append({
+                "tipo": "entrada",
+                "valor": dados["valor"],
+                "descricao": dados["destino"],
+                "usuario_id": dados["usuario_id"],
+                "responsavel_id": interaction.user.id,
+                "data": agora().isoformat(),
+                "pedido_id": pedido_id
+            })
+
+            resultado = (
+                f"✅ Contribuição confirmada por {interaction.user.mention}.\n"
+                f"Valor lançado no caixa: **{formatar_dinheiro(dados['valor'])}**"
+            )
+            cor = discord.Color.green()
+        else:
+            dados["status"] = "recusado"
+            dados["recusado_por"] = interaction.user.id
+            dados["data_recusa"] = agora().isoformat()
+
+            resultado = f"❌ Solicitação recusada por {interaction.user.mention}."
+            cor = discord.Color.dark_red()
+
+        salvar_financeiro()
+
+        embed = interaction.message.embeds[0]
+        embed.color = cor
+        embed.add_field(name="Resultado", value=resultado, inline=False)
+
+        await interaction.message.edit(embed=embed, view=None)
+
+        await interaction.followup.send(
+            "Solicitação processada.",
+            ephemeral=True
+        )
+
+
+@bot.tree.command(name="contribuir", description="Registrar uma contribuição para a família")
+async def contribuir(interaction: discord.Interaction):
+    await interaction.response.send_modal(FormularioContribuicao())
+
+
+@bot.tree.command(
+    name="minhas_contribuicoes",
+    description="Consultar suas contribuições e solicitações"
+)
+async def minhas_contribuicoes(interaction: discord.Interaction):
+    usuario = interaction.user.id
+
+    registros = [
+        dados for dados in financeiro["solicitacoes"].values()
+        if dados.get("usuario_id") == usuario
+    ]
+
+    if not registros:
+        await interaction.response.send_message(
+            "Você ainda não possui contribuições registradas.",
+            ephemeral=True
+        )
+        return
+
+    linhas = []
+
+    for dados in registros[-10:]:
+        status = dados["status"].upper()
+        linhas.append(
+            f"**{formatar_dinheiro(dados['valor'])}** — "
+            f"{dados['destino']} — `{status}`"
+        )
+
+    await interaction.response.send_message(
+        "\n".join(linhas),
+        ephemeral=True
+    )
+
+
+@bot.tree.command(name="financas", description="Consultar o caixa da família")
+@exigir_lideranca()
+async def financas(interaction: discord.Interaction):
+    entradas = sum(
+        m["valor"] for m in financeiro["movimentos"]
+        if m["tipo"] == "entrada"
+    )
+    saidas = sum(
+        m["valor"] for m in financeiro["movimentos"]
+        if m["tipo"] == "despesa"
+    )
+    saldo = entradas - saidas
+
+    pendentes = sum(
+        1 for p in financeiro["solicitacoes"].values()
+        if p["status"] == "pendente"
+    )
+
+    embed = discord.Embed(
+        title="💰 FINANCEIRO — REAL DZ7",
+        color=discord.Color.gold(),
+        timestamp=agora()
+    )
+    embed.add_field(name="Total de entradas", value=formatar_dinheiro(entradas))
+    embed.add_field(name="Total de despesas", value=formatar_dinheiro(saidas))
+    embed.add_field(name="Saldo atual", value=formatar_dinheiro(saldo))
+    embed.add_field(name="Contribuições pendentes", value=str(pendentes))
+
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class FormularioDespesa(discord.ui.Modal, title="REGISTRAR DESPESA — DZ7"):
+    valor = discord.ui.TextInput(
+        label="Valor da despesa (R$)",
+        placeholder="Ex.: 50,00",
+        max_length=15
+    )
+
+    motivo = discord.ui.TextInput(
+        label="Motivo da despesa",
+        placeholder="Descreva o que foi pago",
+        max_length=200
+    )
+
+    responsavel = discord.ui.TextInput(
+        label="Responsável",
+        placeholder="Nome de quem realizou o pagamento",
+        max_length=80
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        try:
+            valor = float(str(self.valor).strip().replace(",", "."))
+            if valor <= 0 or valor > 1000000:
+                raise ValueError
+        except ValueError:
+            await interaction.response.send_message(
+                "Informe um valor válido.",
+                ephemeral=True
+            )
+            return
+
+        entradas = sum(
+            m["valor"] for m in financeiro["movimentos"]
+            if m["tipo"] == "entrada"
+        )
+        saidas = sum(
+            m["valor"] for m in financeiro["movimentos"]
+            if m["tipo"] == "despesa"
+        )
+        saldo = entradas - saidas
+
+        if valor > saldo:
+            await interaction.response.send_message(
+                f"Saldo insuficiente. Saldo atual: {formatar_dinheiro(saldo)}",
+                ephemeral=True
+            )
+            return
+
+        financeiro["movimentos"].append({
+            "tipo": "despesa",
+            "valor": round(valor, 2),
+            "descricao": str(self.motivo),
+            "responsavel": str(self.responsavel),
+            "responsavel_id": interaction.user.id,
+            "data": agora().isoformat()
+        })
+        salvar_financeiro()
+
+        canal = await buscar_canal(FINANCE_CHANNEL_ID)
+
+        if canal:
+            embed = discord.Embed(
+                title="📤 DESPESA REGISTRADA",
+                color=discord.Color.red(),
+                timestamp=agora()
+            )
+            embed.add_field(name="Valor", value=formatar_dinheiro(valor))
+            embed.add_field(name="Motivo", value=str(self.motivo), inline=False)
+            embed.add_field(name="Responsável", value=str(self.responsavel))
+            embed.add_field(name="Registrado por", value=interaction.user.mention)
+            await canal.send(embed=embed)
+
+        await interaction.response.send_message(
+            f"Despesa registrada. Novo saldo: **{formatar_dinheiro(saldo - valor)}**",
+            ephemeral=True
+        )
+
+
+@bot.tree.command(name="despesa", description="Registrar uma despesa do caixa")
+@exigir_lideranca()
+async def despesa(interaction: discord.Interaction):
+    await interaction.response.send_modal(FormularioDespesa())
+
+
+@bot.tree.command(name="historico", description="Consultar histórico financeiro")
+@exigir_lideranca()
+async def historico(interaction: discord.Interaction):
+    movimentos = financeiro["movimentos"]
+
+    if not movimentos:
+        await interaction.response.send_message(
+            "Ainda não existem movimentos financeiros.",
+            ephemeral=True
+        )
+        return
+
+    linhas = []
+
+    for m in movimentos[-15:]:
+        sinal = "+" if m["tipo"] == "entrada" else "-"
+        tipo = "ENTRADA" if m["tipo"] == "entrada" else "DESPESA"
+        linhas.append(
+            f"`{tipo}` {sinal}{formatar_dinheiro(m['valor'])} — "
+            f"{m['descricao']}"
+        )
+
+    await interaction.response.send_message(
+        "\n".join(linhas)[:1900],
+        ephemeral=True
+    )
+
+
+# ==================================================
+# CONEXÃO
+# ==================================================
+
+@bot.event
+async def on_ready():
+    global painel_publicado
+
+    print(f"DZ7 BOT conectado como {bot.user}")
+
+    if not painel_publicado:
+        await garantir_painel_solicitacao()
+        painel_publicado = True
+
+
+@bot.event
+async def on_app_command_error(interaction, error):
+    mensagem = str(error)
+
+    if isinstance(error, app_commands.CheckFailure):
+        mensagem = "Este comando é exclusivo da liderança."
+
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(mensagem, ephemeral=True)
+        else:
+            await interaction.response.send_message(mensagem, ephemeral=True)
+    except discord.HTTPException:
+        pass
+
+
+# ==================================================
+# INICIAR
+# ==================================================
+
+if not TOKEN:
+    raise RuntimeError("O segredo DISCORD_TOKEN não foi encontrado.")
+
+bot.run(TOKEN)
