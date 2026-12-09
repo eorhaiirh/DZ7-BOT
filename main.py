@@ -1,3 +1,4 @@
+
 import os
 import json
 from datetime import datetime
@@ -8,22 +9,20 @@ from discord.ext import commands
 from discord import app_commands
 
 # ==================================================
-# CONFIGURAÇÕES GERAIS
+# CONFIGURAÇÕES
 # ==================================================
 
 TOKEN = os.getenv("DISCORD_TOKEN")
 FUSO = ZoneInfo("America/Recife")
 
-# Canais
 REPORT_CHANNEL_ID = 1578005383555981373
 WELCOME_CHANNEL_ID = 1577901218297020578
 REQUEST_CHANNEL_ID = 1579952426394460180
 APPROVAL_CHANNEL_ID = 1579973771605844080
+FINANCE_CHANNEL_ID = 1579995349513412608
 
-# Categoria
 FAMILY_CATEGORY_ID = 1577903650234179596
 
-# Cargos
 ROLES = {
     "Líder": 1579355787724329102,
     "Sub-líder": 1579957901538234509,
@@ -34,20 +33,47 @@ ROLES = {
     "Novato": 1579959819706703907
 }
 
-# Quem pode aprovar solicitações
 APPROVER_ROLE_IDS = {
     ROLES["Líder"],
     ROLES["Sub-líder"],
     ROLES["Gerente"]
 }
 
-# Arquivos de dados
 POINTS_FILE = "pontos.json"
 REQUESTS_FILE = "solicitacoes.json"
 CONFIG_FILE = "configuracao.json"
+FINANCE_FILE = "financeiro.json"
 
 # ==================================================
-# INTENTS E BOT
+# DADOS
+# ==================================================
+
+def carregar_json(caminho, padrao=None):
+    if padrao is None:
+        padrao = {}
+
+    try:
+        with open(caminho, "r", encoding="utf-8") as arquivo:
+            return json.load(arquivo)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return padrao
+
+
+def salvar_json(caminho, dados):
+    with open(caminho, "w", encoding="utf-8") as arquivo:
+        json.dump(dados, arquivo, ensure_ascii=False, indent=4)
+
+
+pontos = carregar_json(POINTS_FILE)
+solicitacoes = carregar_json(REQUESTS_FILE)
+configuracao = carregar_json(CONFIG_FILE)
+financeiro = carregar_json(FINANCE_FILE, {
+    "solicitacoes": {},
+    "movimentos": []
+})
+
+# ==================================================
+# BOT
 # ==================================================
 
 intents = discord.Intents.default()
@@ -55,80 +81,71 @@ intents.members = True
 
 class DZ7Bot(commands.Bot):
     async def setup_hook(self):
-        carregar_pontos()
-        carregar_solicitacoes()
-        carregar_configuracao()
-
-        # Painel permanente de solicitação
         self.add_view(SolicitarCargoView())
 
-        # Recupera os botões das solicitações pendentes
         for user_id, dados in solicitacoes.items():
-            if dados.get("status") == "pendente":
-                message_id = dados.get("message_id")
-                if message_id:
-                    self.add_view(
-                        PainelAprovacao(int(user_id)),
-                        message_id=int(message_id)
-                    )
+            if dados.get("status") == "pendente" and dados.get("message_id"):
+                self.add_view(
+                    PainelAprovacao(int(user_id)),
+                    message_id=int(dados["message_id"])
+                )
+
+        for pedido_id, dados in financeiro["solicitacoes"].items():
+            if dados.get("status") == "pendente" and dados.get("message_id"):
+                self.add_view(
+                    PainelFinanceiro(pedido_id),
+                    message_id=int(dados["message_id"])
+                )
 
         await self.tree.sync()
 
+
 bot = DZ7Bot(command_prefix="!", intents=intents)
-
-pontos = {}
-solicitacoes = {}
-configuracao = {}
 painel_publicado = False
-
-# ==================================================
-# ARQUIVOS
-# ==================================================
-
-def carregar_json(caminho):
-    try:
-        with open(caminho, "r", encoding="utf-8") as arquivo:
-            return json.load(arquivo)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
-
-def salvar_json(caminho, dados):
-    with open(caminho, "w", encoding="utf-8") as arquivo:
-        json.dump(dados, arquivo, ensure_ascii=False, indent=4)
-
-def carregar_pontos():
-    global pontos
-    pontos = carregar_json(POINTS_FILE)
-
-def salvar_pontos():
-    salvar_json(POINTS_FILE, pontos)
-
-def carregar_solicitacoes():
-    global solicitacoes
-    solicitacoes = carregar_json(REQUESTS_FILE)
-
-def salvar_solicitacoes():
-    salvar_json(REQUESTS_FILE, solicitacoes)
-
-def carregar_configuracao():
-    global configuracao
-    configuracao = carregar_json(CONFIG_FILE)
-
-def salvar_configuracao():
-    salvar_json(CONFIG_FILE, configuracao)
 
 # ==================================================
 # FUNÇÕES AUXILIARES
 # ==================================================
+
+def salvar_pontos():
+    salvar_json(POINTS_FILE, pontos)
+
+
+def salvar_solicitacoes():
+    salvar_json(REQUESTS_FILE, solicitacoes)
+
+
+def salvar_configuracao():
+    salvar_json(CONFIG_FILE, configuracao)
+
+
+def salvar_financeiro():
+    salvar_json(FINANCE_FILE, financeiro)
+
+
+def agora():
+    return datetime.now(FUSO)
+
 
 def tem_permissao_aprovar(interaction):
     if not isinstance(interaction.user, discord.Member):
         return False
 
     return any(
-        role.id in APPROVER_ROLE_IDS
-        for role in interaction.user.roles
+        cargo.id in APPROVER_ROLE_IDS
+        for cargo in interaction.user.roles
     )
+
+
+def exigir_lideranca():
+    async def predicate(interaction: discord.Interaction):
+        if not tem_permissao_aprovar(interaction):
+            raise app_commands.CheckFailure(
+                "Este comando é exclusivo da liderança."
+            )
+        return True
+    return app_commands.check(predicate)
+
 
 async def buscar_canal(canal_id):
     canal = bot.get_channel(canal_id)
@@ -141,12 +158,16 @@ async def buscar_canal(canal_id):
 
     return canal
 
+
+def formatar_dinheiro(valor):
+    return f"R$ {valor:.2f}".replace(".", ",")
+
+
 # ==================================================
-# FORMULÁRIO DE SOLICITAÇÃO DE CARGO
+# CADASTRO DE MEMBROS
 # ==================================================
 
 class FormularioSolicitacao(discord.ui.Modal, title="SOLICITAÇÃO DE CARGO — DZ7"):
-
     nome = discord.ui.TextInput(
         label="Seu nome no RP",
         placeholder="Digite seu nome",
@@ -157,6 +178,12 @@ class FormularioSolicitacao(discord.ui.Modal, title="SOLICITAÇÃO DE CARGO — 
         label="Seu ID no RP",
         placeholder="Digite seu ID",
         max_length=30
+    )
+
+    nivel = discord.ui.TextInput(
+        label="Seu nível no RP",
+        placeholder="Informe seu nível atual",
+        max_length=10
     )
 
     apresentacao = discord.ui.TextInput(
@@ -182,24 +209,25 @@ class FormularioSolicitacao(discord.ui.Modal, title="SOLICITAÇÃO DE CARGO — 
 
         if canal is None:
             await interaction.response.send_message(
-                "Não consegui acessar o canal de aprovação. Avise a liderança.",
+                "Não consegui acessar o canal de aprovação.",
                 ephemeral=True
             )
             return
 
-        agora = datetime.now(FUSO)
+        momento = agora()
 
         embed = discord.Embed(
-            title="NOVA SOLICITAÇÃO DE CARGO",
-            description="Uma pessoa deseja fazer parte oficialmente do REAL DZ7.",
+            title="NOVA SOLICITAÇÃO — REAL DZ7",
+            description="Uma pessoa deseja entrar oficialmente para a família.",
             color=discord.Color.red(),
-            timestamp=agora
+            timestamp=momento
         )
 
-        embed.add_field(name="Nome no RP", value=str(self.nome), inline=True)
-        embed.add_field(name="ID no RP", value=str(self.identificacao), inline=True)
+        embed.add_field(name="Nome RP", value=str(self.nome), inline=True)
+        embed.add_field(name="ID RP", value=str(self.identificacao), inline=True)
+        embed.add_field(name="Nível RP", value=str(self.nivel), inline=True)
         embed.add_field(
-            name="Integrante no Discord",
+            name="Integrante",
             value=f"{interaction.user.mention}\n`{interaction.user.id}`",
             inline=False
         )
@@ -220,7 +248,7 @@ class FormularioSolicitacao(discord.ui.Modal, title="SOLICITAÇÃO DE CARGO — 
             )
         except discord.HTTPException:
             await interaction.response.send_message(
-                "Não consegui enviar sua solicitação. Avise a liderança.",
+                "Não consegui enviar sua solicitação.",
                 ephemeral=True
             )
             return
@@ -228,9 +256,10 @@ class FormularioSolicitacao(discord.ui.Modal, title="SOLICITAÇÃO DE CARGO — 
         solicitacoes[usuario] = {
             "nome": str(self.nome),
             "id_rp": str(self.identificacao),
+            "nivel": str(self.nivel),
             "apresentacao": str(self.apresentacao),
             "status": "pendente",
-            "data": agora.isoformat(),
+            "data": momento.isoformat(),
             "message_id": mensagem.id,
             "selected_role_id": None
         }
@@ -241,9 +270,6 @@ class FormularioSolicitacao(discord.ui.Modal, title="SOLICITAÇÃO DE CARGO — 
             ephemeral=True
         )
 
-# ==================================================
-# BOTÃO PARA ABRIR O FORMULÁRIO
-# ==================================================
 
 class BotaoSolicitar(discord.ui.Button):
     def __init__(self):
@@ -267,14 +293,12 @@ class BotaoSolicitar(discord.ui.Button):
 
         await interaction.response.send_modal(FormularioSolicitacao())
 
+
 class SolicitarCargoView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
         self.add_item(BotaoSolicitar())
 
-# ==================================================
-# SELETOR DE CARGO PARA A LIDERANÇA
-# ==================================================
 
 class SeletorCargo(discord.ui.Select):
     def __init__(self, applicant_id):
@@ -286,7 +310,7 @@ class SeletorCargo(discord.ui.Select):
         ]
 
         super().__init__(
-            placeholder="Escolha o cargo para este integrante",
+            placeholder="Escolha o cargo do integrante",
             min_values=1,
             max_values=1,
             options=options,
@@ -296,17 +320,16 @@ class SeletorCargo(discord.ui.Select):
     async def callback(self, interaction: discord.Interaction):
         if not tem_permissao_aprovar(interaction):
             await interaction.response.send_message(
-                "Você não tem autorização para escolher cargos.",
+                "Você não tem autorização.",
                 ephemeral=True
             )
             return
 
-        usuario = str(self.applicant_id)
-        dados = solicitacoes.get(usuario)
+        dados = solicitacoes.get(str(self.applicant_id))
 
         if not dados or dados.get("status") != "pendente":
             await interaction.response.send_message(
-                "Esta solicitação não está mais pendente.",
+                "Solicitação não está mais pendente.",
                 ephemeral=True
             )
             return
@@ -315,25 +338,20 @@ class SeletorCargo(discord.ui.Select):
         dados["selected_role_id"] = role_id
         salvar_solicitacoes()
 
-        nome_cargo = next(
+        nome = next(
             nome for nome, valor in ROLES.items()
             if valor == role_id
         )
 
         await interaction.response.send_message(
-            f"Cargo selecionado: **{nome_cargo}**. "
-            "Agora a liderança pode aprovar.",
+            f"Cargo selecionado: **{nome}**. Agora a liderança pode aprovar.",
             ephemeral=True
         )
 
-# ==================================================
-# BOTÃO DE APROVAÇÃO
-# ==================================================
 
 class BotaoAprovar(discord.ui.Button):
     def __init__(self, applicant_id):
         self.applicant_id = applicant_id
-
         super().__init__(
             label="APROVAR",
             style=discord.ButtonStyle.success,
@@ -344,17 +362,16 @@ class BotaoAprovar(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction):
         if not tem_permissao_aprovar(interaction):
             await interaction.response.send_message(
-                "Você não tem autorização para aprovar integrantes.",
+                "Você não tem autorização para aprovar.",
                 ephemeral=True
             )
             return
 
-        usuario = str(self.applicant_id)
-        dados = solicitacoes.get(usuario)
+        dados = solicitacoes.get(str(self.applicant_id))
 
         if not dados or dados.get("status") != "pendente":
             await interaction.response.send_message(
-                "Esta solicitação não está mais pendente.",
+                "Solicitação não está mais pendente.",
                 ephemeral=True
             )
             return
@@ -363,27 +380,21 @@ class BotaoAprovar(discord.ui.Button):
 
         if not role_id:
             await interaction.response.send_message(
-                "Selecione primeiro o cargo que será atribuído.",
+                "Selecione primeiro o cargo.",
                 ephemeral=True
             )
             return
+
+        await interaction.response.defer(ephemeral=True)
 
         guild = interaction.guild
-
-        if guild is None:
-            await interaction.response.send_message(
-                "Não consegui identificar o servidor.",
-                ephemeral=True
-            )
-            return
-
         membro = guild.get_member(self.applicant_id)
 
         if membro is None:
             try:
                 membro = await guild.fetch_member(self.applicant_id)
             except discord.HTTPException:
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     "O integrante não está mais no servidor.",
                     ephemeral=True
                 )
@@ -392,17 +403,11 @@ class BotaoAprovar(discord.ui.Button):
         cargo = guild.get_role(int(role_id))
 
         if cargo is None:
-            await interaction.response.send_message(
-                "Não encontrei o cargo selecionado. Confira o ID do cargo.",
+            await interaction.followup.send(
+                "Cargo não encontrado. Confira o ID.",
                 ephemeral=True
             )
             return
-
-        cargos_familia = [
-            guild.get_role(valor)
-            for valor in ROLES.values()
-        ]
-        cargos_familia = [r for r in cargos_familia if r is not None]
 
         try:
             remover = [
@@ -413,7 +418,7 @@ class BotaoAprovar(discord.ui.Button):
             if remover:
                 await membro.remove_roles(
                     *remover,
-                    reason="Atualização de cargo pelo sistema DZ7"
+                    reason="Atualização de cargo pelo DZ7 BOT"
                 )
 
             await membro.add_roles(
@@ -422,15 +427,8 @@ class BotaoAprovar(discord.ui.Button):
             )
 
         except discord.Forbidden:
-            await interaction.response.send_message(
-                "Não consegui atribuir o cargo. Verifique se o cargo do bot "
-                "está acima do cargo escolhido e se ele tem Gerenciar Cargos.",
-                ephemeral=True
-            )
-            return
-        except discord.HTTPException:
-            await interaction.response.send_message(
-                "O Discord não permitiu concluir a alteração. Tente novamente.",
+            await interaction.followup.send(
+                "Sem permissão para atribuir o cargo. Confira a hierarquia do bot.",
                 ephemeral=True
             )
             return
@@ -438,18 +436,18 @@ class BotaoAprovar(discord.ui.Button):
         dados["status"] = "aprovado"
         dados["cargo_atribuido"] = cargo.id
         dados["aprovado_por"] = interaction.user.id
-        dados["data_aprovacao"] = datetime.now(FUSO).isoformat()
+        dados["data_aprovacao"] = agora().isoformat()
         salvar_solicitacoes()
 
         embed = interaction.message.embeds[0]
         embed.color = discord.Color.green()
         embed.add_field(
             name="Resultado",
-            value=f"✅ Aprovado para o cargo **{cargo.name}**",
+            value=f"✅ Aprovado para **{cargo.name}**",
             inline=False
         )
         embed.add_field(
-            name="Responsável pela aprovação",
+            name="Aprovado por",
             value=interaction.user.mention,
             inline=False
         )
@@ -458,26 +456,21 @@ class BotaoAprovar(discord.ui.Button):
 
         try:
             await membro.send(
-                f"🔴 **Sua entrada no REAL DZ7 foi aprovada!**\n"
-                f"Seu cargo é: **{cargo.name}**.\n"
-                "Seja bem-vindo oficialmente à família!"
+                f"🔴 Sua entrada no REAL DZ7 foi aprovada!\n"
+                f"Seu cargo: **{cargo.name}**.\nSeja bem-vindo à família!"
             )
         except discord.Forbidden:
             pass
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Integrante aprovado! Cargo **{cargo.name}** atribuído.",
             ephemeral=True
         )
 
-# ==================================================
-# BOTÃO DE RECUSA
-# ==================================================
 
 class BotaoRecusar(discord.ui.Button):
     def __init__(self, applicant_id):
         self.applicant_id = applicant_id
-
         super().__init__(
             label="RECUSAR",
             style=discord.ButtonStyle.danger,
@@ -488,31 +481,30 @@ class BotaoRecusar(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction):
         if not tem_permissao_aprovar(interaction):
             await interaction.response.send_message(
-                "Você não tem autorização para recusar solicitações.",
+                "Você não tem autorização.",
                 ephemeral=True
             )
             return
 
-        usuario = str(self.applicant_id)
-        dados = solicitacoes.get(usuario)
+        dados = solicitacoes.get(str(self.applicant_id))
 
         if not dados or dados.get("status") != "pendente":
             await interaction.response.send_message(
-                "Esta solicitação não está mais pendente.",
+                "Solicitação não está mais pendente.",
                 ephemeral=True
             )
             return
 
         dados["status"] = "recusado"
         dados["recusado_por"] = interaction.user.id
-        dados["data_recusa"] = datetime.now(FUSO).isoformat()
+        dados["data_recusa"] = agora().isoformat()
         salvar_solicitacoes()
 
         embed = interaction.message.embeds[0]
         embed.color = discord.Color.dark_red()
         embed.add_field(
             name="Resultado",
-            value=f"❌ Solicitação recusada por {interaction.user.mention}",
+            value=f"❌ Recusado por {interaction.user.mention}",
             inline=False
         )
 
@@ -521,9 +513,8 @@ class BotaoRecusar(discord.ui.Button):
         try:
             membro = await interaction.guild.fetch_member(self.applicant_id)
             await membro.send(
-                "Sua solicitação para entrar oficialmente no REAL DZ7 "
-                "não foi aprovada neste momento. Procure a liderança "
-                "se precisar de esclarecimentos."
+                "Sua solicitação para entrar no REAL DZ7 não foi aprovada. "
+                "Procure a liderança se precisar de esclarecimentos."
             )
         except (discord.Forbidden, discord.HTTPException):
             pass
@@ -533,9 +524,6 @@ class BotaoRecusar(discord.ui.Button):
             ephemeral=True
         )
 
-# ==================================================
-# PAINEL DE APROVAÇÃO
-# ==================================================
 
 class PainelAprovacao(discord.ui.View):
     def __init__(self, applicant_id):
@@ -544,57 +532,45 @@ class PainelAprovacao(discord.ui.View):
         self.add_item(BotaoAprovar(applicant_id))
         self.add_item(BotaoRecusar(applicant_id))
 
+
 # ==================================================
-# PAINEL AUTOMÁTICO NO CANAL DE SOLICITAÇÃO
+# PAINEL DE SOLICITAÇÃO
 # ==================================================
 
 async def garantir_painel_solicitacao():
     canal = await buscar_canal(REQUEST_CHANNEL_ID)
 
     if canal is None:
-        print("Não consegui acessar o canal de solicitação.")
+        print("Canal de solicitação não encontrado.")
         return
+
+    texto = (
+        "🔴 **CENTRAL DE SOLICITAÇÃO DE CARGO — REAL DZ7**\n\n"
+        "Para entrar oficialmente na família, clique no botão abaixo "
+        "e preencha seus dados.\n\n"
+        "A liderança avaliará sua solicitação e definirá seu cargo.\n\n"
+        "**LEALDADE • RESPEITO • UNIÃO**"
+    )
 
     painel_id = configuracao.get("painel_solicitacao_id")
 
     if painel_id:
         try:
             mensagem = await canal.fetch_message(int(painel_id))
-            await mensagem.edit(
-                content=(
-                    "🔴 **CENTRAL DE SOLICITAÇÃO DE CARGO — REAL DZ7**\n\n"
-                    "Para entrar oficialmente na família, clique no botão "
-                    "abaixo e preencha seus dados.\n\n"
-                    "A liderança avaliará sua solicitação e definirá seu cargo.\n\n"
-                    "**LEALDADE • RESPEITO • UNIÃO**"
-                ),
-                view=SolicitarCargoView()
-            )
+            await mensagem.edit(content=texto, view=SolicitarCargoView())
             return
         except discord.NotFound:
             pass
         except discord.HTTPException:
-            print("Não consegui atualizar o painel de solicitação.")
             return
 
-    try:
-        mensagem = await canal.send(
-            "🔴 **CENTRAL DE SOLICITAÇÃO DE CARGO — REAL DZ7**\n\n"
-            "Para entrar oficialmente na família, clique no botão "
-            "abaixo e preencha seus dados.\n\n"
-            "A liderança avaliará sua solicitação e definirá seu cargo.\n\n"
-            "**LEALDADE • RESPEITO • UNIÃO**",
-            view=SolicitarCargoView()
-        )
+    mensagem = await canal.send(texto, view=SolicitarCargoView())
+    configuracao["painel_solicitacao_id"] = mensagem.id
+    salvar_configuracao()
 
-        configuracao["painel_solicitacao_id"] = mensagem.id
-        salvar_configuracao()
-
-    except discord.HTTPException:
-        print("Não consegui publicar o painel de solicitação.")
 
 # ==================================================
-# BOAS-VINDAS AUTOMÁTICAS
+# BOAS-VINDAS
 # ==================================================
 
 @bot.event
@@ -602,7 +578,6 @@ async def on_member_join(member):
     canal = await buscar_canal(WELCOME_CHANNEL_ID)
 
     if canal is None:
-        print("Não consegui acessar o canal de boas-vindas.")
         return
 
     embed = discord.Embed(
@@ -614,51 +589,38 @@ async def on_member_join(member):
             "2. Clique em **SOLICITAR CARGO**.\n"
             "3. Preencha seus dados.\n"
             "4. Aguarde a avaliação da liderança.\n\n"
-            "Após a aprovação, você receberá seu cargo e acesso "
-            "à Central da Família.\n\n"
+            "Após a aprovação, você receberá seu cargo e acesso à Central da Família.\n\n"
             "**LEALDADE • RESPEITO • UNIÃO**"
         ),
         color=discord.Color.red(),
-        timestamp=datetime.now(FUSO)
+        timestamp=agora()
     )
 
     embed.set_thumbnail(url=member.display_avatar.url)
+    await canal.send(embed=embed)
 
-    try:
-        await canal.send(embed=embed)
-    except discord.HTTPException:
-        print("Não consegui enviar a mensagem de boas-vindas.")
 
 # ==================================================
-# EVENTO DE CONEXÃO
+# SISTEMA DE PONTO
 # ==================================================
 
-@bot.event
-async def on_ready():
-    global painel_publicado
-
-    print(f"DZ7 BOT conectado como {bot.user}")
-
-    if not painel_publicado:
-        await garantir_painel_solicitacao()
-        painel_publicado = True
-
-# ==================================================
-# SISTEMA DE PONTO — FORMULÁRIO INICIAL
-# ==================================================
-
-class FormularioPonto(discord.ui.Modal, title="REGISTRO DE PONTO"):
-
+class FormularioPonto(discord.ui.Modal, title="INICIAR ATIVIDADE — DZ7"):
     nome = discord.ui.TextInput(
-        label="Seu nome",
+        label="Seu nome no RP",
         placeholder="Digite seu nome",
         max_length=80
     )
 
     identificacao = discord.ui.TextInput(
-        label="Seu ID",
-        placeholder="Digite seu ID no RP",
+        label="Seu ID no RP",
+        placeholder="Digite seu ID",
         max_length=30
+    )
+
+    atividade = discord.ui.TextInput(
+        label="Atividade que vai realizar",
+        placeholder="Ex.: recrutamento, organização, ação...",
+        max_length=200
     )
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -666,34 +628,29 @@ class FormularioPonto(discord.ui.Modal, title="REGISTRO DE PONTO"):
 
         if usuario in pontos:
             await interaction.response.send_message(
-                "Você já possui um ponto em andamento. Use /finalizar.",
+                "Você já possui um ponto em andamento.",
                 ephemeral=True
             )
             return
 
-        inicio = datetime.now(FUSO)
+        inicio = agora()
 
         pontos[usuario] = {
             "nome": str(self.nome),
             "id": str(self.identificacao),
+            "atividade": str(self.atividade),
             "inicio": inicio.isoformat()
         }
         salvar_pontos()
 
         await interaction.response.send_message(
-            f"**Ponto iniciado com sucesso!**\n"
-            f"Nome: {self.nome}\n"
-            f"ID: {self.identificacao}\n"
-            f"Início: {inicio.strftime('%d/%m/%Y às %H:%M:%S')}",
+            f"✅ Ponto iniciado às **{inicio.strftime('%H:%M:%S')}**.\n"
+            f"Atividade: **{self.atividade}**",
             ephemeral=True
         )
 
-# ==================================================
-# SISTEMA DE PONTO — FORMULÁRIO DE FINALIZAÇÃO
-# ==================================================
 
 class FormularioFinalizar(discord.ui.Modal, title="RELATÓRIO DE ATIVIDADES"):
-
     resumo = discord.ui.TextInput(
         label="O que você fez hoje?",
         placeholder="Descreva suas atividades, locais, quantidades e ações...",
@@ -715,131 +672,7 @@ class FormularioFinalizar(discord.ui.Modal, title="RELATÓRIO DE ATIVIDADES"):
 
         if usuario not in pontos:
             await interaction.response.send_message(
-                "Você não possui um ponto iniciado. Use /ponto primeiro.",
+                "Você não possui ponto iniciado. Use /ponto.",
                 ephemeral=True
             )
-            return
-
-        registro = pontos[usuario]
-        inicio = datetime.fromisoformat(registro["inicio"])
-        fim = datetime.now(FUSO)
-        duracao = fim - inicio
-
-        horas, resto = divmod(int(duracao.total_seconds()), 3600)
-        minutos, segundos = divmod(resto, 60)
-
-        canal = await buscar_canal(REPORT_CHANNEL_ID)
-
-        if canal is None:
-            await interaction.response.send_message(
-                "Não consegui acessar o canal de relatórios. Avise a liderança.",
-                ephemeral=True
-            )
-            return
-
-        embed = discord.Embed(
-            title="RELATÓRIO DE ATIVIDADES — DZ7",
-            color=discord.Color.red(),
-            timestamp=fim
-        )
-
-        embed.add_field(name="Integrante", value=registro["nome"], inline=True)
-        embed.add_field(name="ID no RP", value=registro["id"], inline=True)
-        embed.add_field(name="Discord", value=interaction.user.mention, inline=False)
-
-        embed.add_field(
-            name="Início",
-            value=inicio.strftime("%d/%m/%Y às %H:%M:%S"),
-            inline=True
-        )
-
-        embed.add_field(
-            name="Finalização",
-            value=fim.strftime("%d/%m/%Y às %H:%M:%S"),
-            inline=True
-        )
-
-        embed.add_field(
-            name="Tempo de atividade",
-            value=f"{horas}h {minutos}min {segundos}s",
-            inline=False
-        )
-
-        embed.add_field(
-            name="Relatório do dia",
-            value=str(self.resumo),
-            inline=False
-        )
-
-        if str(self.observacoes).strip():
-            embed.add_field(
-                name="Observações",
-                value=str(self.observacoes),
-                inline=False
-            )
-
-        try:
-            await canal.send(embed=embed)
-        except discord.HTTPException:
-            await interaction.response.send_message(
-                "Não consegui enviar o relatório. Verifique as permissões do bot.",
-                ephemeral=True
-            )
-            return
-
-        del pontos[usuario]
-        salvar_pontos()
-
-        await interaction.response.send_message(
-            "Ponto finalizado e relatório enviado para a liderança!",
-            ephemeral=True
-        )
-
-# ==================================================
-# COMANDO /PONTO
-# ==================================================
-
-@bot.tree.command(
-    name="ponto",
-    description="Iniciar seu registro de atividades"
-)
-async def ponto(interaction: discord.Interaction):
-    usuario = str(interaction.user.id)
-
-    if usuario in pontos:
-        await interaction.response.send_message(
-            "Você já tem um ponto em andamento. Use /finalizar.",
-            ephemeral=True
-        )
-        return
-
-    await interaction.response.send_modal(FormularioPonto())
-
-# ==================================================
-# COMANDO /FINALIZAR
-# ==================================================
-
-@bot.tree.command(
-    name="finalizar",
-    description="Finalizar o ponto e enviar seu relatório"
-)
-async def finalizar(interaction: discord.Interaction):
-    usuario = str(interaction.user.id)
-
-    if usuario not in pontos:
-        await interaction.response.send_message(
-            "Você ainda não iniciou seu ponto. Use /ponto.",
-            ephemeral=True
-        )
-        return
-
-    await interaction.response.send_modal(FormularioFinalizar())
-
-# ==================================================
-# INICIAR BOT
-# ==================================================
-
-if not TOKEN:
-    raise RuntimeError("O segredo DISCORD_TOKEN não foi encontrado.")
-
-bot.run(TOKEN)
+    
